@@ -12,6 +12,15 @@
   box-shadow: 0 0 0 3px rgba(151, 7, 71, 0.28) !important;
 }
 
+/* Override the old global violet focus treatment on Rank'd filter dropdowns. */
+.rankd-page .rankd-filter-panel select:focus,
+.rankd-page .rankd-filter-panel select:focus-visible {
+  border-color: #970747 !important;
+  outline: 2px solid #970747 !important;
+  outline-offset: 2px !important;
+  box-shadow: none !important;
+}
+
 /* Matchup percentages use the same deep pink as the navigation theme. */
 .rankd-page .rankd-win-summary > span:last-child,
 .rankd-page .rankd-win-summary > span:nth-child(2) {
