@@ -3,9 +3,10 @@ import { Link } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { formatDate } from "../lib/date";
 import { addShowToUserList } from "../lib/userShows";
+import { resolveLibraryWatchStatus } from "../lib/watchProgress";
 import "./Dashboard.css";
 
-const DASHBOARD_CACHE_PREFIX = "burgrs_dashboard_cache_v20_CAUGHT_UP_AIRING";
+const DASHBOARD_CACHE_PREFIX = "burgrs_dashboard_cache_v21_ACCOUNT_WATCH_PROGRESS";
 const DASHBOARD_CACHE_DURATION = 1000 * 60 * 15;
 const DASHBOARD_PUBLIC_CACHE_KEY = `${DASHBOARD_CACHE_PREFIX}:public`;
 
@@ -355,6 +356,8 @@ async function fetchSavedShowLibrary(userId) {
         backdrop_url,
         first_aired,
         next_aired,
+        watched_main_count,
+        total_main_episodes,
         watched_minutes
       `)
       .eq("user_id", userId)
@@ -1453,7 +1456,10 @@ export default function Dashboard() {
           id: row.id,
           user_id: row.user_id,
           show_id: row.show_id,
-          watch_status: row.watch_status || "watching",
+          watch_status: resolveLibraryWatchStatus(
+            user.id, row.watch_status || "watching",
+            row.watched_main_count, row.total_main_episodes
+          ),
           archived_at: row.archived_at || null,
           added_at: row.added_at || null,
           created_at: row.created_at || null,

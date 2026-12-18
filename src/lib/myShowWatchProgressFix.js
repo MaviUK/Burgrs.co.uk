@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { assumesAllEpisodesWatched } from "./watchProgress";
 
 let cachedWatchState = null;
 let watchStateRefreshFrame = null;
@@ -372,7 +373,7 @@ async function handleUnwatchEpisode(userId, episodeId) {
   let nextWatchedIds;
 
   if (
-    userShow?.watch_status === "completed" &&
+    assumesAllEpisodesWatched(userId, userShow?.watch_status) &&
     existingIds.size < allEpisodeIds.length
   ) {
     const materializedRows = episodes

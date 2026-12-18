@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { supabase } from "../lib/supabase";
 import { getShowStatus } from "../lib/showStatus";
+import { resolveLibraryWatchStatus } from "../lib/watchProgress";
 
 
 const MY_SHOWS_CACHE_PREFIX = "trackt_my_shows_cache_v1";
@@ -10,30 +11,6 @@ const MY_SHOWS_LAST_CACHE_KEY = `${MY_SHOWS_CACHE_PREFIX}:last`;
 
 function getMyShowsCacheKey(userId) {
   return `${MY_SHOWS_CACHE_PREFIX}:${userId}`;
-}
-
-function readLastMyShowsCache() {
-  if (typeof window === "undefined") return null;
-
-  try {
-    const lastKey = window.localStorage.getItem(MY_SHOWS_LAST_CACHE_KEY);
-    if (!lastKey) return null;
-
-    const raw = window.localStorage.getItem(lastKey);
-    if (!raw) return null;
-
-    const parsed = JSON.parse(raw);
-    if (!parsed?.savedAt || !Array.isArray(parsed?.shows)) return null;
-
-    if (Date.now() - Number(parsed.savedAt) > MY_SHOWS_CACHE_DURATION) {
-      return null;
-    }
-
-    return parsed.shows;
-  } catch (error) {
-    console.warn("Failed reading last My Shows cache:", error);
-    return null;
-  }
 }
 
 function readMyShowsCache(userId) {
@@ -313,13 +290,6 @@ export default function MyShows() {
     try {
       setLoading(true);
 
-      const instantCachedShows = readLastMyShowsCache();
-      if (Array.isArray(instantCachedShows)) {
-        hasVisibleShows = true;
-        setShows(instantCachedShows);
-        setLoading(false);
-      }
-
       const {
         data: { session },
         error: sessionError,
@@ -341,7 +311,8 @@ export default function MyShows() {
         hasVisibleShows = true;
         setShows(cachedShows);
         setLoading(false);
-        return;
+        // Refresh the catalogue and counts even with a cache hit.
+        // New seasons can arrive during the 24-hour cache window.
       }
 
       const userShows = await fetchSavedShowLibrary(user.id);
@@ -362,54 +333,9 @@ export default function MyShows() {
         poster_url: row.poster_url || null,
         first_aired: row.first_aired || null,
         next_aired: row.next_aired || null,
-        watched_main_count: Number(row.watched_main_count || 0),
-        total_main_episodes: Number(row.total_main_episodes || 0),
+        watched_main_count: row.watched_main_count,
+        total_main_episodes: row.total_main_episodes,
       }));
-
-      const immediateShows = normalizedUserShows.map((show) => {
-        const statusValue = String(show.watch_status || "").toLowerCase();
-        const isArchived = statusValue === "archived";
-        const isCompleted = !isArchived && statusValue === "completed";
-        const isInProgress =
-          !isArchived &&
-          !isCompleted &&
-          (statusValue === "watching" ||
-            statusValue === "in_progress" ||
-            statusValue === "inprogress");
-        const isWatchlist =
-          !isArchived &&
-          !isCompleted &&
-          !isInProgress &&
-          statusValue === "watchlist";
-
-        return {
-          ...show,
-          nextEpisodeDate: null,
-          daysToNextEpisode: null,
-          watchedMainCount: 0,
-          totalMainEpisodes: 0,
-          status: null,
-          isArchived,
-          isWatchlist,
-          isCompleted,
-          isInProgress,
-          isAiring: false,
-          isAiringSoon: false,
-          resolvedWatchStatus: isArchived
-            ? "archived"
-            : isCompleted
-            ? "completed"
-            : isInProgress
-            ? "watching"
-            : "watchlist",
-        };
-      });
-
-      // Make the library usable as soon as the user's show rows are back.
-      // Episode/progress data is hydrated below without holding up the grid.
-      setShows(immediateShows);
-      setLoading(false);
-      hasVisibleShows = true;
 
       const showIds = normalizedUserShows
         .map((show) => show.show_id)
@@ -435,33 +361,16 @@ export default function MyShows() {
           nextEpisodeDate ? [{ aired: nextEpisodeDate }] : []
         );
 
-        const statusValue = String(userShow.watch_status || "").toLowerCase();
-        const isArchived = statusValue === "archived";
-
-        const computedCompleted =
-          totalMainEpisodes > 0 && watchedMainCount >= totalMainEpisodes;
-        const computedInProgress =
-          watchedMainCount > 0 && !computedCompleted;
-
-        const isCompleted =
-          !isArchived && (statusValue === "completed" || computedCompleted);
-        const isInProgress =
-          !isArchived &&
-          !isCompleted &&
-          (statusValue === "watching" ||
-            statusValue === "in_progress" ||
-            statusValue === "inprogress" ||
-            computedInProgress);
-        const isWatchlist =
-          !isArchived &&
-          !isCompleted &&
-          !isInProgress &&
-          (statusValue === "watchlist" || watchedMainCount === 0);
-
-        let resolvedWatchStatus = "watchlist";
-        if (isArchived) resolvedWatchStatus = "archived";
-        else if (isCompleted) resolvedWatchStatus = "completed";
-        else if (isInProgress) resolvedWatchStatus = "watching";
+        const resolvedWatchStatus = resolveLibraryWatchStatus(
+          user.id,
+          userShow.watch_status,
+          userShow.watched_main_count,
+          userShow.total_main_episodes
+        );
+        const isArchived = resolvedWatchStatus === "archived";
+        const isCompleted = resolvedWatchStatus === "completed";
+        const isInProgress = ["watching", "in_progress", "inprogress"].includes(resolvedWatchStatus);
+        const isWatchlist = resolvedWatchStatus === "watchlist";
 
         const isAiring = !!nextEpisodeDate && !isArchived;
         const isAiringSoon =
@@ -494,7 +403,8 @@ export default function MyShows() {
         .filter((show) => {
           if (!show.show_id || !show.resolvedWatchStatus) return false;
           if (show.resolvedWatchStatus === "archived") return false;
-          return show.watch_status !== show.resolvedWatchStatus;
+          return show.watch_status !== show.resolvedWatchStatus &&
+            ["watching", "completed", "watchlist"].includes(show.resolvedWatchStatus);
         })
         .map((show) =>
           supabase
@@ -505,6 +415,7 @@ export default function MyShows() {
             })
             .eq("user_id", user.id)
             .eq("show_id", show.show_id)
+            .eq("watch_status", show.watch_status)
         );
 
       if (statusUpdates.length) {

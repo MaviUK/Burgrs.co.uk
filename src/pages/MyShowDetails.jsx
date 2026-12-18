@@ -6,6 +6,11 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { supabase } from "../lib/supabase";
+import {
+  createWatchedLookup,
+  isEpisodeWatched,
+  resolveLibraryWatchStatus,
+} from "../lib/watchProgress";
 import { fetchSavedShowRows, getSavedExternalIdSets } from "../lib/savedShowLibrary";
 import { fetchShowExtrasCached } from "../lib/showExtrasCache";
 import {
@@ -41,24 +46,6 @@ function chunkArray(items, size) {
     chunks.push(items.slice(i, i + size));
   }
   return chunks;
-}
-
-function createWatchedLookup(rows, assumeAllWatched = false) {
-  return {
-    assumeAllWatched,
-    byEpisodeId: new Set(
-      (rows || [])
-        .map((row) => row?.episode_id)
-        .filter(Boolean)
-        .map(String)
-    ),
-  };
-}
-
-function isEpisodeWatched(ep, watchedLookup) {
-  if (!ep?.id) return false;
-  if (watchedLookup?.assumeAllWatched) return true;
-  return watchedLookup.byEpisodeId.has(String(ep.id));
 }
 
 function isFuture(dateString) {
@@ -342,8 +329,8 @@ const burgrTouchRef = useRef({
   const loadedEpisodeRatingSeasonsRef = useRef(new Set());
 
   const watchedLookup = useMemo(
-    () => createWatchedLookup(watchedRows, show?.watch_status === "completed"),
-    [watchedRows, show?.watch_status]
+    () => createWatchedLookup(watchedRows, currentUserId, show?.watch_status),
+    [watchedRows, currentUserId, show?.watch_status]
   );
 
   const myEpisodeRatings = useMemo(
@@ -651,7 +638,9 @@ const burgrTouchRef = useRef({
 
         if (isCancelled) return;
 
-        if (rankingRowResult?.error) throw rankingRowResult.error;
+        if (rankingRowResult?.error) {
+          console.warn("Failed loading show ranking:", rankingRowResult.error);
+        }
 
         const ladderPosition = Number(rankingRowResult?.data?.ladder_position);
         setRankPosition(
@@ -818,7 +807,8 @@ const burgrTouchRef = useRef({
           setRankPosition(null);
           setWatchProviders(null);
           setWatchOptionsOpen(false);
-          setWatchedLoaded(true);
+          // Leave watchedLoaded false if the watch history failed to load.
+          // Never reconcile a user's progress using an unsuccessful read.
         }
       }
     }
@@ -1085,17 +1075,9 @@ const burgrTouchRef = useRef({
       if (show.watch_status === "archived") return;
       if (savingShowAction) return;
 
-      let desiredStatus = show.watch_status || "watchlist";
-
-      if (stats.total > 0 && stats.watched >= stats.total) {
-        desiredStatus = "completed";
-      } else if (stats.watched > 0) {
-        desiredStatus = "watching";
-      } else if (show.watch_status === "completed") {
-        return;
-      } else {
-        desiredStatus = "watchlist";
-      }
+      const desiredStatus = resolveLibraryWatchStatus(
+        currentUserId, show.watch_status, stats.watched, stats.total
+      );
 
       if (show.watch_status === desiredStatus) return;
 
